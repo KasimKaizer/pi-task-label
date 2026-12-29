@@ -1,7 +1,7 @@
 # pi-task-label
 
 Pi extension that generates a short task label outside the current agent's context window and updates the terminal title.
-The extension calls `context.modelRegistry.streamSimple` with a fresh session ID and no continuation, so it does not add turns to the main session.
+The extension calls `context.modelRegistry.streamSimple` with a fresh session ID and no continuation, so it does not add messages or turns to the main session.
 
 ## Install
 
@@ -53,7 +53,7 @@ When the config file is malformed, the extension uses defaults and logs `[task-l
 | Variable                 | Default | Effect                                                                                                                           |
 | ------------------------ | ------- | -------------------------------------------------------------------------------------------------------------------------------- |
 | `PI_TASK_LABEL_PREFIX`   | `""`    | Literal text placed before each generated label.                                                                                 |
-| `PI_TASK_LABEL_INTERVAL` | `10`    | Turn interval after turn 0. Valid values are trimmed integers from `1` to `10000`.                                               |
+| `PI_TASK_LABEL_INTERVAL` | `10`    | Completed prompt runs between updates after the first update. Valid values are trimmed integers from `1` to `10000`.             |
 | `PI_TASK_LABEL_COMMAND`  | Unset   | Command that sets the terminal title, such as `tmux rename-window -- {title}`. Overrides all targets. Empty values fall through. |
 | `REX_BLOCK`              | Unset   | Falls back to `rex window rename -- <title>` after tmux, Zellij, and Screen, before WezTerm.                                     |
 | `REX_BIN_DIR`            | Unset   | Directory containing the `rex` binary. Defaults to `rex` on `PATH`.                                                              |
@@ -98,7 +98,8 @@ If no argument contains `{title}`, the extension appends the title as the last a
 
 ## Behavior
 
-- The extension requests a label on the first completed turn and every `interval` turns and skips named or subagent sessions.
+- The extension requests a label after the first completed turn and every `interval` completed turns, and skips named or subagent sessions.
+- A completed turn is one finished prompt run, including all tool calls, retries, and queued work. It is not one model request.
 - At most one request runs at a time. Each label update has a 45-second deadline.
 - `session_start` and `session_shutdown` abort active work and clear the remembered label.
 - Empty transcripts skip the model call. Invalid command templates, failed title updates, and thrown request errors leave the current title unchanged and log `[task-label] title generation failed:`.

@@ -438,17 +438,14 @@ describe("task-label command integration", () => {
     const stored: unknown = JSON.parse(readFileSync(configPath, "utf8"));
     expect(stored).toEqual({ prefix: "pi: ", interval: 2 });
 
-    await session.harness.emitTurnEnd({ outcome: "completed", turnIndex: 1 });
-    expect(session.harness.streamCalls).toHaveLength(0);
-
-    await session.harness.emitTurnEnd({ outcome: "completed", turnIndex: 2 });
+    await session.harness.emitAgentSettled();
     expect(session.harness.streamCalls).toHaveLength(1);
     expect(session.harness.titles).toEqual(["pi: fix-login-redirect"]);
 
-    await session.harness.emitTurnEnd({ outcome: "completed", turnIndex: 3 });
+    await session.harness.emitAgentSettled();
     expect(session.harness.streamCalls).toHaveLength(1);
 
-    await session.harness.emitTurnEnd({ outcome: "completed", turnIndex: 4 });
+    await session.harness.emitAgentSettled();
     expect(session.harness.streamCalls).toHaveLength(2);
     expect(session.harness.streamCalls[1]).toBeDefined();
   });
@@ -473,11 +470,11 @@ describe("task-label command integration", () => {
     sendInput(session.component(), ESCAPE);
     await session.pending;
 
-    await session.harness.emitTurnEnd({ outcome: "completed", turnIndex: 2 });
+    await session.harness.emitAgentSettled();
     expect(session.harness.titles).toEqual(["file: fix-login-redirect"]);
-    await session.harness.emitTurnEnd({ outcome: "completed", turnIndex: 3 });
+    await session.harness.emitAgentSettled();
     expect(session.harness.streamCalls).toHaveLength(1);
-    await session.harness.emitTurnEnd({ outcome: "completed", turnIndex: 4 });
+    await session.harness.emitAgentSettled();
     expect(session.harness.streamCalls).toHaveLength(2);
   });
 
@@ -507,7 +504,7 @@ describe("task-label command integration", () => {
     const stored: unknown = JSON.parse(readFileSync(configPath, "utf8"));
     expect(stored).toEqual({ prefix: "repaired: " });
 
-    await session.harness.emitTurnEnd({ outcome: "completed", turnIndex: 0 });
+    await session.harness.emitAgentSettled();
     expect(session.harness.titles).toEqual(["repaired: fix-login-redirect"]);
   });
 
@@ -543,10 +540,7 @@ describe("task-label command integration", () => {
 
           let streamCount = 0;
           for (let turnIndex = 0; turnIndex <= 12; turnIndex += 1) {
-            await session.harness.emitTurnEnd({
-              outcome: "completed",
-              turnIndex,
-            });
+            await session.harness.emitAgentSettled();
             if (turnIndex === 0 || turnIndex % interval === 0) {
               streamCount += 1;
             }

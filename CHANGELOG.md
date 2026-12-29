@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.4] - 2026-12-30
+
+### Fixed
+
+- Title updates now run on `agent_settled` instead of `turn_end`, so the interval counts completed prompt runs instead of individual model requests and tool turns.
+- Aborted runs are skipped without advancing the turn count.
+
 ## [0.1.3] - 2026-12-30
 
 ### Changed

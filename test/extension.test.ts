@@ -76,7 +76,7 @@ describe("task-label extension", () => {
       environment: { REX_BLOCK: "block" },
       reply: "Fix login redirect",
     });
-    await harness.emitTurnEnd({ outcome: "completed", turnIndex: 0 });
+    await harness.emitAgentSettled();
 
     expect(harness.streamCalls).toHaveLength(1);
     expect(harness.execCalls).toHaveLength(1);
@@ -115,7 +115,7 @@ describe("task-label extension", () => {
       hasUI: true,
       reply: "Rename the terminal tab",
     });
-    await harness.emitTurnEnd({ outcome: "completed", turnIndex: 0 });
+    await harness.emitAgentSettled();
 
     expect(harness.execCalls).toEqual([]);
     expect(harness.titles).toEqual(["rename-the-terminal-tab"]);
@@ -128,23 +128,26 @@ describe("task-label extension", () => {
       hasUI: false,
       reply: "fix-login-redirect",
     });
-    await harness.emitTurnEnd({ outcome: "completed", turnIndex: 0 });
+    await harness.emitAgentSettled();
 
     expect(harness.streamCalls).toHaveLength(0);
     expect(harness.execCalls).toEqual([]);
     expect(harness.titles).toEqual([]);
   });
 
-  it("only runs on completed due turns for an active, unnamed target", async () => {
+  it("counts only completed settled runs for due turns", async () => {
+    const abortedFlagsArb = fc.array(fc.boolean(), {
+      minLength: 1,
+      maxLength: 14,
+    });
     await fc.assert(
       fc.property(
-        fc.constantFrom("completed", "aborted", "error"),
-        fc.integer({ min: -5, max: 100 }),
-        fc.integer({ min: 1, max: 20 }),
+        abortedFlagsArb,
+        fc.integer({ min: 1, max: 10 }),
         fc.boolean(),
         fc.boolean(),
         fc.boolean(),
-        async (outcome, turnIndex, interval, useRex, hasUI, named) => {
+        async (abortedFlags, interval, useRex, hasUI, named) => {
           const environment = useRex ? { REX_BLOCK: "block" } : {};
           const harness = createHarness({
             environment,
@@ -153,19 +156,72 @@ describe("task-label extension", () => {
             reply: "fix-login-redirect",
             ...(named && { sessionName: "subagent" }),
           });
-          await harness.emitTurnEnd({ outcome, turnIndex });
 
-          const isDue =
-            turnIndex === 0 || (turnIndex > 0 && turnIndex % interval === 0);
-          const shouldRun =
-            outcome === "completed" && isDue && (useRex || hasUI) && !named;
-          expect(harness.streamCalls).toHaveLength(shouldRun ? 1 : 0);
-          expect(harness.execCalls).toHaveLength(shouldRun && useRex ? 1 : 0);
-          expect(harness.titles).toHaveLength(shouldRun && !useRex ? 1 : 0);
+          let completedTurns = 0;
+          let dueTurns = 0;
+          for (const aborted of abortedFlags) {
+            await harness.emitAgentSettled({ aborted });
+            if (aborted) {
+              continue;
+            }
+            if (completedTurns === 0 || completedTurns % interval === 0) {
+              dueTurns += 1;
+            }
+            completedTurns += 1;
+          }
+
+          const expectedRuns = !named && (useRex || hasUI) ? dueTurns : 0;
+          expect(harness.streamCalls).toHaveLength(expectedRuns);
+          expect(harness.execCalls).toHaveLength(useRex ? expectedRuns : 0);
+          expect(harness.titles).toHaveLength(useRex ? 0 : expectedRuns);
         },
       ),
-      { numRuns: 400 },
+      { numRuns: 300 },
     );
+  });
+
+  it("ignores per-request turn_end events", async () => {
+    const harness = createHarness({
+      environment: { REX_BLOCK: "block" },
+      interval: 10,
+      reply: "fix-login-redirect",
+    });
+    for (let turnIndex = 0; turnIndex < 10; turnIndex += 1) {
+      await harness.emit("turn_end", {
+        type: "turn_end",
+        outcome: "completed",
+        turnIndex,
+      });
+    }
+    expect(harness.streamCalls).toHaveLength(0);
+
+    await harness.emitAgentSettled();
+    expect(harness.streamCalls).toHaveLength(1);
+
+    await harness.completeTurns(9);
+    expect(harness.streamCalls).toHaveLength(1);
+    await harness.emitAgentSettled();
+    expect(harness.streamCalls).toHaveLength(2);
+  });
+
+  it("skips aborted runs without advancing the interval count", async () => {
+    const harness = createHarness({
+      environment: { REX_BLOCK: "block" },
+      interval: 2,
+      reply: "fix-login-redirect",
+    });
+    await harness.emitAgentSettled({ aborted: true });
+    expect(harness.streamCalls).toHaveLength(0);
+
+    await harness.emitAgentSettled();
+    expect(harness.streamCalls).toHaveLength(1);
+
+    await harness.emitAgentSettled({ aborted: true });
+    await harness.emitAgentSettled();
+    expect(harness.streamCalls).toHaveLength(1);
+
+    await harness.emitAgentSettled();
+    expect(harness.streamCalls).toHaveLength(2);
   });
 
   it("applies arbitrary model text only after normalization", async () => {
@@ -176,7 +232,7 @@ describe("task-label extension", () => {
         async (reply, useRex) => {
           const environment = useRex ? { REX_BLOCK: "block" } : {};
           const harness = createHarness({ environment, reply });
-          await harness.emitTurnEnd({ outcome: "completed", turnIndex: 0 });
+          await harness.emitAgentSettled();
 
           expect(harness.streamCalls).toHaveLength(1);
           const expected = normalizeTitle(reply);
@@ -217,11 +273,11 @@ describe("task-label extension", () => {
             reply: firstReply,
           };
           const harness = createHarness(config);
-          await harness.emitTurnEnd({ outcome: "completed", turnIndex: 0 });
+          await harness.emitAgentSettled();
           const firstTitle = normalizeTitle(firstReply);
 
           config.reply = secondReply;
-          await harness.emitTurnEnd({ outcome: "completed", turnIndex: 10 });
+          await harness.completeTurns(10);
           expect(harness.streamCalls).toHaveLength(2);
 
           const firstCall = harness.streamCalls[0];
@@ -257,9 +313,7 @@ describe("task-label extension", () => {
       interval: 10,
       reply: "fix-login-redirect",
     });
-    for (let turnIndex = 0; turnIndex <= 25; turnIndex += 1) {
-      await harness.emitTurnEnd({ outcome: "completed", turnIndex });
-    }
+    await harness.completeTurns(26);
     expect(harness.streamCalls).toHaveLength(3);
     expect(harness.execCalls).toHaveLength(3);
     expect(
@@ -278,7 +332,7 @@ describe("task-label extension", () => {
       environment: { REX_BLOCK: "block", REX_BIN_DIR: "/opt/rex/bin" },
       reply: "fix-login-redirect",
     });
-    await harness.emitTurnEnd({ outcome: "completed", turnIndex: 0 });
+    await harness.emitAgentSettled();
     expect(harness.execCalls).toHaveLength(1);
     expect(harness.execCalls[0]?.command).toBe("/opt/rex/bin/rex");
   });
@@ -290,12 +344,12 @@ describe("task-label extension", () => {
       reply: "first-label",
     };
     const harness = createHarness(config);
-    await harness.emitTurnEnd({ outcome: "completed", turnIndex: 0 });
+    await harness.emitAgentSettled();
     expect(harness.streamCalls).toHaveLength(1);
     const firstSignal = harness.signals[0];
     expect(firstSignal?.aborted).toBe(false);
 
-    await harness.emitTurnEnd({ outcome: "completed", turnIndex: 10 });
+    await harness.completeTurns(10);
     expect(harness.streamCalls).toHaveLength(1);
     expect(harness.execCalls).toEqual([]);
 
@@ -312,7 +366,7 @@ describe("task-label extension", () => {
       "first-label",
     ]);
 
-    await harness.emitTurnEnd({ outcome: "completed", turnIndex: 20 });
+    await harness.completeTurns(10);
     expect(harness.streamCalls).toHaveLength(2);
     harness.resolveStream({
       stopReason: "stop",
@@ -335,7 +389,7 @@ describe("task-label extension", () => {
       reply: "old-label",
     };
     const harness = createHarness(config);
-    await harness.emitTurnEnd({ outcome: "completed", turnIndex: 0 });
+    await harness.emitAgentSettled();
     const oldSignal = harness.signals[0];
     expect(oldSignal?.aborted).toBe(false);
 
@@ -352,7 +406,7 @@ describe("task-label extension", () => {
     expect(harness.titles).toEqual([]);
 
     config.reply = "new-label";
-    await harness.emitTurnEnd({ outcome: "completed", turnIndex: 0 });
+    await harness.emitAgentSettled();
     expect(harness.streamCalls).toHaveLength(2);
     const newCall = harness.streamCalls[1];
     expect(newCall).toBeDefined();
@@ -381,7 +435,7 @@ describe("task-label extension", () => {
       titleTimeoutMs: 20,
     };
     const harness = createHarness(config);
-    await harness.emitTurnEnd({ outcome: "completed", turnIndex: 0 });
+    await harness.emitAgentSettled();
     const signal = harness.signals[0];
     expect(signal?.aborted).toBe(false);
     await delay(50);
@@ -397,7 +451,7 @@ describe("task-label extension", () => {
     config.deferStream = false;
     config.reply = "fresh-label";
     config.titleTimeoutMs = 60_000;
-    await harness.emitTurnEnd({ outcome: "completed", turnIndex: 10 });
+    await harness.completeTurns(10);
     expect(harness.streamCalls).toHaveLength(2);
     expect(harness.execCalls).toHaveLength(1);
     expect(harness.execCalls[0]?.args).toEqual([
@@ -438,7 +492,7 @@ describe("task-label extension", () => {
             stopReason,
             responseContent: content,
           });
-          await harness.emitTurnEnd({ outcome: "completed", turnIndex: 0 });
+          await harness.emitAgentSettled();
           expect(harness.streamCalls).toHaveLength(1);
           const text = content
             .flatMap((block) =>
@@ -471,7 +525,7 @@ describe("task-label extension", () => {
       environment: { REX_BLOCK: "block" },
       hasModel: false,
     });
-    await noModel.emitTurnEnd({ outcome: "completed", turnIndex: 0 });
+    await noModel.emitAgentSettled();
     expect(noModel.authChecks).toEqual([]);
     expect(noModel.streamCalls).toEqual([]);
 
@@ -479,7 +533,7 @@ describe("task-label extension", () => {
       environment: { REX_BLOCK: "block" },
       hasAuth: false,
     });
-    await noAuth.emitTurnEnd({ outcome: "completed", turnIndex: 0 });
+    await noAuth.emitAgentSettled();
     expect(noAuth.authChecks).toHaveLength(1);
     expect(noAuth.streamCalls).toEqual([]);
 
@@ -490,7 +544,7 @@ describe("task-label extension", () => {
         { role: "user", content: " ".repeat(3) },
       ],
     });
-    await emptyTranscript.emitTurnEnd({ outcome: "completed", turnIndex: 0 });
+    await emptyTranscript.emitAgentSettled();
     expect(emptyTranscript.authChecks).toEqual([]);
     expect(emptyTranscript.streamCalls).toEqual([]);
     expect(emptyTranscript.execCalls).toEqual([]);
@@ -513,7 +567,7 @@ describe("task-label extension", () => {
         },
       ],
     });
-    await harness.emitTurnEnd({ outcome: "completed", turnIndex: 0 });
+    await harness.emitAgentSettled();
     const call = harness.streamCalls[0];
     expect(call).toBeDefined();
     if (call === undefined) {
@@ -537,12 +591,12 @@ describe("task-label extension", () => {
       .spyOn(console, "error")
       .mockImplementation(() => undefined);
     try {
-      await harness.emitTurnEnd({ outcome: "completed", turnIndex: 0 });
+      await harness.emitAgentSettled();
       expect(harness.execCalls).toEqual([]);
       expect(harness.streamCalls).toHaveLength(1);
       expect(consoleError).toHaveBeenCalled();
 
-      await harness.emitTurnEnd({ outcome: "completed", turnIndex: 10 });
+      await harness.completeTurns(10);
       expect(harness.streamCalls).toHaveLength(2);
     } finally {
       consoleError.mockRestore();
@@ -558,13 +612,13 @@ describe("task-label extension", () => {
       .spyOn(console, "error")
       .mockImplementation(() => undefined);
     try {
-      await harness.emitTurnEnd({ outcome: "completed", turnIndex: 0 });
+      await harness.emitAgentSettled();
       expect(harness.authChecks).toHaveLength(1);
       expect(harness.streamCalls).toEqual([]);
       expect(harness.execCalls).toEqual([]);
       expect(consoleError).toHaveBeenCalled();
 
-      await harness.emitTurnEnd({ outcome: "completed", turnIndex: 10 });
+      await harness.completeTurns(10);
       expect(harness.authChecks).toHaveLength(2);
     } finally {
       consoleError.mockRestore();
@@ -582,12 +636,12 @@ describe("task-label extension", () => {
       .spyOn(console, "error")
       .mockImplementation(() => undefined);
     try {
-      await harness.emitTurnEnd({ outcome: "completed", turnIndex: 0 });
+      await harness.emitAgentSettled();
       expect(harness.execCalls).toHaveLength(1);
       expect(consoleError).toHaveBeenCalled();
 
       config.execResult = { code: 0 };
-      await harness.emitTurnEnd({ outcome: "completed", turnIndex: 10 });
+      await harness.completeTurns(10);
       expect(harness.execCalls).toHaveLength(2);
       const secondCall = harness.streamCalls[1];
       expect(secondCall).toBeDefined();
@@ -610,11 +664,11 @@ describe("task-label extension", () => {
       .spyOn(console, "error")
       .mockImplementation(() => undefined);
     try {
-      await harness.emitTurnEnd({ outcome: "completed", turnIndex: 0 });
+      await harness.emitAgentSettled();
       expect(harness.execCalls).toHaveLength(1);
       expect(harness.execCalls[0]).toBeDefined();
       delete config.execError;
-      await harness.emitTurnEnd({ outcome: "completed", turnIndex: 10 });
+      await harness.completeTurns(10);
       expect(harness.execCalls).toHaveLength(2);
       expect(harness.execCalls[1]?.args[3]).toBe("fix-login-redirect");
     } finally {
@@ -634,12 +688,12 @@ describe("task-label extension", () => {
       .spyOn(console, "error")
       .mockImplementation(() => undefined);
     try {
-      await harness.emitTurnEnd({ outcome: "completed", turnIndex: 0 });
+      await harness.emitAgentSettled();
       expect(harness.titles).toEqual([]);
       expect(consoleError).toHaveBeenCalled();
 
       delete config.setTitleError;
-      await harness.emitTurnEnd({ outcome: "completed", turnIndex: 10 });
+      await harness.completeTurns(10);
       expect(harness.titles).toEqual(["fix-login-redirect"]);
     } finally {
       consoleError.mockRestore();
@@ -657,13 +711,13 @@ describe("task-label extension", () => {
       .spyOn(console, "error")
       .mockImplementation(() => undefined);
     try {
-      await harness.emitTurnEnd({ outcome: "completed", turnIndex: 0 });
+      await harness.emitAgentSettled();
       expect(harness.authChecks).toEqual([]);
       expect(harness.streamCalls).toEqual([]);
       expect(consoleError).toHaveBeenCalled();
 
       delete config.projectionError;
-      await harness.emitTurnEnd({ outcome: "completed", turnIndex: 10 });
+      await harness.completeTurns(10);
       expect(harness.streamCalls).toHaveLength(1);
       expect(harness.execCalls).toHaveLength(1);
     } finally {
@@ -677,7 +731,7 @@ describe("task-label extension", () => {
       sessionName: "subagent",
       reply: "fix-login-redirect",
     });
-    await harness.emitTurnEnd({ outcome: "completed", turnIndex: 0 });
+    await harness.emitAgentSettled();
     expect(harness.streamCalls).toEqual([]);
     expect(harness.execCalls).toEqual([]);
   });
@@ -687,9 +741,7 @@ describe("task-label extension", () => {
       environment: { REX_BLOCK: "block", PI_TASK_LABEL_INTERVAL: "2" },
       reply: "fix-login-redirect",
     });
-    for (let turnIndex = 0; turnIndex <= 4; turnIndex += 1) {
-      await harness.emitTurnEnd({ outcome: "completed", turnIndex });
-    }
+    await harness.completeTurns(5);
     expect(harness.streamCalls).toHaveLength(3);
     expect(harness.execCalls).toHaveLength(3);
   });
@@ -700,7 +752,7 @@ describe("task-label extension", () => {
       reply: "fix-login-redirect",
     };
     const harness = createHarness(config);
-    await harness.emitTurnEnd({ outcome: "completed", turnIndex: 0 });
+    await harness.emitAgentSettled();
     expect(harness.execCalls[0]?.args).toEqual([
       "window",
       "rename",
@@ -708,7 +760,7 @@ describe("task-label extension", () => {
       "pi: fix-login-redirect",
     ]);
 
-    await harness.emitTurnEnd({ outcome: "completed", turnIndex: 10 });
+    await harness.completeTurns(10);
     expect(harness.execCalls[1]?.args).toEqual([
       "window",
       "rename",
@@ -738,7 +790,7 @@ describe("task-label extension", () => {
             hasUI: true,
             reply: "fix-login-redirect",
           });
-          await harness.emitTurnEnd({ outcome: "completed", turnIndex: 0 });
+          await harness.emitAgentSettled();
           const expected = prefix + "fix-login-redirect";
           if (useRex) {
             expect(harness.execCalls[0]?.args[3]).toBe(expected);
@@ -762,7 +814,7 @@ describe("task-label extension", () => {
       prefix: "cfg:",
       reply: "fix-login-redirect",
     });
-    await harness.emitTurnEnd({ outcome: "completed", turnIndex: 0 });
+    await harness.emitAgentSettled();
     expect(harness.execCalls[0]?.args).toEqual([
       "window",
       "rename",
@@ -793,14 +845,14 @@ describe("task-label extension", () => {
       ],
     ],
   ])(
-    "auto-detects %s through turn_end",
+    "auto-detects %s through agent_settled",
     async (marker, binary, expectedArguments) => {
       const harness = createHarness({
         environment: { [marker]: "present" },
         hasUI: false,
         reply: "fix-login-redirect",
       });
-      await harness.emitTurnEnd({ outcome: "completed", turnIndex: 0 });
+      await harness.emitAgentSettled();
       expect(harness.execCalls).toHaveLength(1);
       expect(harness.execCalls[0]?.command).toBe(binary);
       expect(harness.execCalls[0]?.args).toEqual(expectedArguments);
@@ -818,7 +870,7 @@ describe("task-label extension", () => {
         execResult: { code: 0, killed: true },
         reply: "fix-login-redirect",
       });
-      await harness.emitTurnEnd({ outcome: "completed", turnIndex: 0 });
+      await harness.emitAgentSettled();
       expect(harness.execCalls).toHaveLength(1);
       expect(consoleError).toHaveBeenCalled();
     } finally {
@@ -835,7 +887,7 @@ describe("task-label extension", () => {
       hasUI: false,
       reply: "fix-login-redirect",
     });
-    await harness.emitTurnEnd({ outcome: "completed", turnIndex: 0 });
+    await harness.emitAgentSettled();
     expect(harness.titles).toEqual([]);
     expect(harness.execCalls).toHaveLength(1);
     expect(harness.execCalls[0]?.command).toBe("tmux");
@@ -855,7 +907,7 @@ describe("task-label extension", () => {
       },
       reply: "fix-login-redirect",
     });
-    await harness.emitTurnEnd({ outcome: "completed", turnIndex: 0 });
+    await harness.emitAgentSettled();
     expect(harness.execCalls).toHaveLength(1);
     expect(harness.execCalls[0]?.command).toBe("my-title-setter");
     expect(harness.execCalls[0]?.args).toEqual(["fix-login-redirect"]);
@@ -873,12 +925,12 @@ describe("task-label extension", () => {
       .spyOn(console, "error")
       .mockImplementation(() => undefined);
     try {
-      await harness.emitTurnEnd({ outcome: "completed", turnIndex: 0 });
+      await harness.emitAgentSettled();
       expect(harness.execCalls).toHaveLength(1);
       expect(consoleError).toHaveBeenCalled();
 
       config.execResult = { code: 0 };
-      await harness.emitTurnEnd({ outcome: "completed", turnIndex: 10 });
+      await harness.completeTurns(10);
       expect(harness.execCalls).toHaveLength(2);
       expect(harness.execCalls[1]?.args).toEqual(["fix-login-redirect"]);
     } finally {
@@ -898,12 +950,12 @@ describe("task-label extension", () => {
       .spyOn(console, "error")
       .mockImplementation(() => undefined);
     try {
-      await harness.emitTurnEnd({ outcome: "completed", turnIndex: 0 });
+      await harness.emitAgentSettled();
       expect(harness.execCalls).toEqual([]);
       expect(consoleError).toHaveBeenCalled();
 
       environment.PI_TASK_LABEL_COMMAND = "setter {title}";
-      await harness.emitTurnEnd({ outcome: "completed", turnIndex: 10 });
+      await harness.completeTurns(10);
       expect(harness.execCalls).toHaveLength(1);
       expect(harness.execCalls[0]?.command).toBe("setter");
     } finally {

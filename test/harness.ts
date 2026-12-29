@@ -91,8 +91,9 @@ export interface Harness {
   readonly handlers: Map<string, (event: unknown, context: unknown) => unknown>;
   readonly commands: Map<string, HarnessCommand>;
   readonly notifications: Notification[];
-  emitTurnEnd(event: { outcome: string; turnIndex: number }): Promise<void>;
-  emit(eventName: string): Promise<void>;
+  emitAgentSettled(event?: { aborted?: boolean }): Promise<void>;
+  completeTurns(count: number): Promise<void>;
+  emit(eventName: string, event?: unknown): Promise<void>;
   invokeCommand(name: string, arguments_?: string): Promise<unknown>;
   resolveStream(response?: StreamResponse): void;
   rejectStream(error: Error): void;
@@ -265,6 +266,17 @@ export function createHarness(config: HarnessConfig = {}): Harness {
   }
   registerTaskLabel(pi as unknown as ExtensionAPI, options);
 
+  const emitAgentSettled = async (
+    event: { aborted?: boolean } = {},
+  ): Promise<void> => {
+    const handler = handlers.get("agent_settled");
+    handler?.(
+      { type: "agent_settled", aborted: event.aborted ?? false },
+      context,
+    );
+    await flushPromises();
+  };
+
   return {
     execCalls,
     streamCalls,
@@ -274,17 +286,15 @@ export function createHarness(config: HarnessConfig = {}): Harness {
     handlers,
     commands,
     notifications,
-    async emitTurnEnd(event: {
-      outcome: string;
-      turnIndex: number;
-    }): Promise<void> {
-      const handler = handlers.get("turn_end");
-      handler?.(event, context);
-      await flushPromises();
+    emitAgentSettled,
+    async completeTurns(count: number): Promise<void> {
+      for (let index = 0; index < count; index += 1) {
+        await emitAgentSettled();
+      }
     },
-    async emit(eventName: string): Promise<void> {
+    async emit(eventName: string, event?: unknown): Promise<void> {
       const handler = handlers.get(eventName);
-      handler?.(undefined, context);
+      handler?.(event, context);
       await flushPromises();
     },
     async invokeCommand(name: string, arguments_ = ""): Promise<unknown> {

@@ -169,26 +169,33 @@ export function registerTaskLabel(
 
   let lastTitle: string | undefined;
   let activeRequest: AbortController | undefined;
+  let completedTurns = 0;
 
-  pi.on("session_start", () => {
+  const resetSession = (): void => {
     activeRequest?.abort();
     activeRequest = undefined;
     lastTitle = undefined;
-  });
+    completedTurns = 0;
+  };
 
-  pi.on("session_shutdown", () => {
-    activeRequest?.abort();
-    activeRequest = undefined;
-    lastTitle = undefined;
-  });
+  pi.on("session_start", resetSession);
+  pi.on("session_shutdown", resetSession);
 
-  pi.on("turn_end", (event, context) => {
+  // agent_settled fires once per finished prompt run, after retries,
+  // compaction, and queued work. turn_end fires for every model request
+  // inside that run, so it cannot count user-facing turns.
+  pi.on("agent_settled", (event, context) => {
+    if (event.aborted) {
+      return;
+    }
+    const turnIndex = completedTurns;
+    completedTurns += 1;
+
     // pi-subagents names child sessions before binding extensions, so a named
     // session is a subagent or a user-named main session: skip its tab.
     if (
       activeRequest ||
-      event.outcome !== "completed" ||
-      !isDueTurn(event.turnIndex, settings.interval) ||
+      !isDueTurn(turnIndex, settings.interval) ||
       !canUpdateTitle(context, environment) ||
       hasSessionName(pi)
     ) {
