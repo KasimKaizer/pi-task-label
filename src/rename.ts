@@ -9,7 +9,8 @@ export const REX_TIMEOUT_MS = 10_000;
 export const TITLE_COMMAND_TIMEOUT_MS = 10_000;
 export const TITLE_PLACEHOLDER = "{title}";
 
-export type TitleTarget = "command" | "rex" | "ui" | "none";
+export type TitleTarget =
+  "command" | "rex" | "tmux" | "zellij" | "wezterm" | "screen" | "ui" | "none";
 
 export interface TitleCommandInvocation {
   command: string;
@@ -17,8 +18,8 @@ export interface TitleCommandInvocation {
 }
 
 export function resolveRexCommand(environment: Environment): string {
-  const binDirectory = environment["REX_BIN_DIR"];
-  return binDirectory !== undefined && binDirectory.trim().length > 0
+  const binDirectory = environment["REX_BIN_DIR"]?.trim();
+  return binDirectory !== undefined && binDirectory.length > 0
     ? path.join(binDirectory, "rex")
     : "rex";
 }
@@ -155,6 +156,14 @@ function hasTitleCommand(environment: Environment): boolean {
   return template !== undefined && template.trim().length > 0;
 }
 
+function hasEnvironmentValue(
+  environment: Environment,
+  key: keyof Environment,
+): boolean {
+  const value = environment[key];
+  return value !== undefined && value.trim().length > 0;
+}
+
 export function selectTitleTarget(
   context: Pick<ExtensionContext, "hasUI">,
   environment: Environment,
@@ -162,9 +171,23 @@ export function selectTitleTarget(
   if (hasTitleCommand(environment)) {
     return "command";
   }
-  const rexBlock = environment["REX_BLOCK"];
-  if (rexBlock !== undefined && rexBlock.trim().length > 0) {
+  if (hasEnvironmentValue(environment, "TMUX")) {
+    return "tmux";
+  }
+  if (
+    hasEnvironmentValue(environment, "ZELLIJ") ||
+    hasEnvironmentValue(environment, "ZELLIJ_SESSION_NAME")
+  ) {
+    return "zellij";
+  }
+  if (hasEnvironmentValue(environment, "STY")) {
+    return "screen";
+  }
+  if (hasEnvironmentValue(environment, "REX_BLOCK")) {
     return "rex";
+  }
+  if (hasEnvironmentValue(environment, "WEZTERM_PANE")) {
+    return "wezterm";
   }
   return context.hasUI ? "ui" : "none";
 }
@@ -176,14 +199,24 @@ export function canUpdateTitle(
   return selectTitleTarget(context, environment) !== "none";
 }
 
-function failureDetail(result: {
-  code: number;
-  killed: boolean;
-  stderr: string;
-}): string {
+function failureDetail(
+  result: {
+    code: number;
+    killed: boolean;
+    stderr: string;
+    truncated?: boolean;
+  },
+  signal: AbortSignal,
+): string {
+  if (result.truncated === true) {
+    return "output truncated";
+  }
   const stderr = result.stderr.trim();
   if (stderr.length > 0) {
     return stderr;
+  }
+  if (result.killed && signal.aborted) {
+    return "aborted";
   }
   return result.killed ? "timed out" : `exit code ${String(result.code)}`;
 }
@@ -206,8 +239,8 @@ export async function applyTitle(
       signal,
       timeout: TITLE_COMMAND_TIMEOUT_MS,
     });
-    if (result.code !== 0) {
-      throw new Error("title command failed: " + failureDetail(result));
+    if (result.code !== 0 || result.killed || result.truncated) {
+      throw new Error("title command failed: " + failureDetail(result, signal));
     }
     return;
   }
@@ -220,8 +253,69 @@ export async function applyTitle(
         timeout: REX_TIMEOUT_MS,
       },
     );
-    if (result.code !== 0) {
-      throw new Error("rex rename failed: " + failureDetail(result));
+    if (result.code !== 0 || result.killed || result.truncated) {
+      throw new Error("rex rename failed: " + failureDetail(result, signal));
+    }
+    return;
+  }
+  if (target === "tmux") {
+    const pane = environment["TMUX_PANE"]?.trim();
+    const commandArguments =
+      pane !== undefined && pane.length > 0
+        ? ["rename-window", "-t", pane, "--", title]
+        : ["rename-window", "--", title];
+    const result = await pi.exec("tmux", commandArguments, {
+      signal,
+      timeout: TITLE_COMMAND_TIMEOUT_MS,
+    });
+    if (result.code !== 0 || result.killed || result.truncated) {
+      throw new Error("tmux rename failed: " + failureDetail(result, signal));
+    }
+    return;
+  }
+  if (target === "zellij") {
+    const result = await pi.exec(
+      "zellij",
+      ["action", "rename-tab", "--", title],
+      {
+        signal,
+        timeout: TITLE_COMMAND_TIMEOUT_MS,
+      },
+    );
+    if (result.code !== 0 || result.killed || result.truncated) {
+      throw new Error("zellij rename failed: " + failureDetail(result, signal));
+    }
+    return;
+  }
+  if (target === "wezterm") {
+    const pane = environment["WEZTERM_PANE"]?.trim() ?? "";
+    const result = await pi.exec(
+      "wezterm",
+      ["cli", "set-tab-title", "--pane-id", pane, "--", title],
+      {
+        signal,
+        timeout: TITLE_COMMAND_TIMEOUT_MS,
+      },
+    );
+    if (result.code !== 0 || result.killed || result.truncated) {
+      throw new Error(
+        "wezterm rename failed: " + failureDetail(result, signal),
+      );
+    }
+    return;
+  }
+  if (target === "screen") {
+    const window = environment["WINDOW"]?.trim();
+    const commandArguments =
+      window !== undefined && window.length > 0
+        ? ["-p", window, "-X", "title", title]
+        : ["-X", "title", title];
+    const result = await pi.exec("screen", commandArguments, {
+      signal,
+      timeout: TITLE_COMMAND_TIMEOUT_MS,
+    });
+    if (result.code !== 0 || result.killed || result.truncated) {
+      throw new Error("screen rename failed: " + failureDetail(result, signal));
     }
     return;
   }

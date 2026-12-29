@@ -32,8 +32,7 @@ export function clipText(text: string, maxChars: number): string {
     return text;
   }
   let end = maxChars;
-  const lastCodeUnit = text.codePointAt(end - 1) ?? 0;
-  if (end > 0 && isHighSurrogate(lastCodeUnit)) {
+  while (end > 0 && isHighSurrogate(text.charAt(end - 1).codePointAt(0) ?? 0)) {
     end -= 1;
   }
   return text.slice(0, end) + " [...]";
@@ -217,8 +216,11 @@ export function buildTranscript(
     return transcript;
   }
   let start = transcript.length - MAX_TRANSCRIPT_CHARS;
-  const startCodeUnit = transcript.codePointAt(start) ?? 0;
-  if (start > 0 && isLowSurrogate(startCodeUnit)) {
+  while (
+    start > 0 &&
+    start < transcript.length &&
+    isLowSurrogate(transcript.charAt(start).codePointAt(0) ?? 0)
+  ) {
     start += 1;
   }
   return TRANSCRIPT_TRUNCATION_PREFIX + transcript.slice(start);

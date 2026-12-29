@@ -20,7 +20,7 @@ import {
   saveTaskLabelConfig,
   type TaskLabelSettings,
 } from "./config";
-import { isDueTurn, type Environment } from "./options";
+import { isDueTurn, parseTitleInterval, type Environment } from "./options";
 import { registerTaskLabelCommand, type TaskLabelSettingKey } from "./panel";
 import { applyTitle, canUpdateTitle, getTitleCommandError } from "./rename";
 
@@ -125,10 +125,18 @@ export function registerTaskLabel(
     ...(options.prefix !== undefined && { prefix: options.prefix }),
   });
   const environmentOverrides: TaskLabelSettingKey[] = [];
-  if (environment["PI_TASK_LABEL_PREFIX"] !== undefined) {
+  if (
+    options.prefix === undefined &&
+    environment["PI_TASK_LABEL_PREFIX"] !== undefined
+  ) {
     environmentOverrides.push("prefix");
   }
-  if (environment["PI_TASK_LABEL_INTERVAL"] !== undefined) {
+  const environmentInterval = environment["PI_TASK_LABEL_INTERVAL"];
+  if (
+    environmentInterval !== undefined &&
+    options.interval === undefined &&
+    parseTitleInterval(environmentInterval) !== undefined
+  ) {
     environmentOverrides.push("interval");
   }
   const titleTimeoutMs = options.titleTimeoutMs ?? TITLE_TIMEOUT_MS;

@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.1.1] - 2026-12-30
+
+### Added
+
+- Auto-detected tmux, Zellij, WezTerm, and GNU Screen title targets, including WezTerm `--pane-id`.
+- Trimmed tmux, WezTerm, Screen, and Rex environment values.
+
+### Fixed
+
+- Surrogate pair splitting in clipped labels and truncated transcripts.
+- Aborted and truncated title commands report distinct failure details.
+- The settings panel warns only for valid interval environment overrides.
+- README target priority, command parsing, and behavior match the implementation.
+
+### Changed
+
+- The Rex fallback now runs after tmux, Zellij, and Screen, before WezTerm.
+
 ## [0.1.0] - 2026-12-29
 
 ### Added

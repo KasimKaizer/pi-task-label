@@ -42,6 +42,34 @@ function expectValidStreamOptions(call: StreamCall): void {
   expect("maxTokens" in call.options).toBe(false);
 }
 
+async function renderTaskLabelPanel(
+  environment: Record<string, string>,
+  options: { interval?: number; prefix?: string } = {},
+): Promise<string> {
+  let output = "";
+  const harness = createHarness({
+    mode: "tui",
+    hasUI: true,
+    environment,
+    ...options,
+    customUI: (factory) => {
+      const component = factory(
+        { requestRender: vi.fn() },
+        {
+          fg: (_color: string, text: string): string => text,
+          bold: (text: string): string => text,
+        } as never,
+        {},
+        vi.fn(),
+      );
+      output = component.render(120).join("\n");
+      return undefined;
+    },
+  });
+  await harness.invokeCommand("task-label");
+  return output;
+}
+
 describe("task-label extension", () => {
   it("generates a Rex window label after the first completed turn", async () => {
     const harness = createHarness({
@@ -743,6 +771,61 @@ describe("task-label extension", () => {
     ]);
   });
 
+  it.each([
+    ["TMUX", "tmux", ["rename-window", "--", "fix-login-redirect"]],
+    ["ZELLIJ", "zellij", ["action", "rename-tab", "--", "fix-login-redirect"]],
+    [
+      "ZELLIJ_SESSION_NAME",
+      "zellij",
+      ["action", "rename-tab", "--", "fix-login-redirect"],
+    ],
+    ["STY", "screen", ["-X", "title", "fix-login-redirect"]],
+    [
+      "WEZTERM_PANE",
+      "wezterm",
+      [
+        "cli",
+        "set-tab-title",
+        "--pane-id",
+        "present",
+        "--",
+        "fix-login-redirect",
+      ],
+    ],
+  ])(
+    "auto-detects %s through turn_end",
+    async (marker, binary, expectedArguments) => {
+      const harness = createHarness({
+        environment: { [marker]: "present" },
+        hasUI: false,
+        reply: "fix-login-redirect",
+      });
+      await harness.emitTurnEnd({ outcome: "completed", turnIndex: 0 });
+      expect(harness.execCalls).toHaveLength(1);
+      expect(harness.execCalls[0]?.command).toBe(binary);
+      expect(harness.execCalls[0]?.args).toEqual(expectedArguments);
+      expect(harness.titles).toEqual([]);
+    },
+  );
+
+  it("treats killed title commands as failures", async () => {
+    const consoleError = vi
+      .spyOn(console, "error")
+      .mockImplementation(() => undefined);
+    try {
+      const harness = createHarness({
+        environment: { REX_BLOCK: "block" },
+        execResult: { code: 0, killed: true },
+        reply: "fix-login-redirect",
+      });
+      await harness.emitTurnEnd({ outcome: "completed", turnIndex: 0 });
+      expect(harness.execCalls).toHaveLength(1);
+      expect(consoleError).toHaveBeenCalled();
+    } finally {
+      consoleError.mockRestore();
+    }
+  });
+
   it("uses PI_TASK_LABEL_COMMAND without a Rex or UI title target", async () => {
     const harness = createHarness({
       environment: {
@@ -826,5 +909,20 @@ describe("task-label extension", () => {
     } finally {
       consoleError.mockRestore();
     }
+  });
+
+  it("shows environment override warnings only when environment values apply", async () => {
+    expect(
+      await renderTaskLabelPanel({ PI_TASK_LABEL_INTERVAL: "2" }),
+    ).toContain("Environment variables override interval");
+    expect(
+      await renderTaskLabelPanel({ PI_TASK_LABEL_INTERVAL: "not-a-number" }),
+    ).not.toContain("Environment variables override");
+    expect(
+      await renderTaskLabelPanel(
+        { PI_TASK_LABEL_INTERVAL: "2", PI_TASK_LABEL_PREFIX: "env:" },
+        { interval: 5, prefix: "option:" },
+      ),
+    ).not.toContain("Environment variables override");
   });
 });

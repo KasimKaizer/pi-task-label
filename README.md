@@ -24,15 +24,12 @@ Remove the package:
 pi remove npm:pi-task-label
 ```
 
-## Environment
+## Command
 
-| Variable                 | Default | Effect                                                                             |
-| ------------------------ | ------- | ---------------------------------------------------------------------------------- |
-| `PI_TASK_LABEL_PREFIX`   | `""`    | Literal text placed before each generated label.                                   |
-| `PI_TASK_LABEL_INTERVAL` | `10`    | Turn interval after turn 0. Valid values are trimmed integers from `1` to `10000`. |
-| `PI_TASK_LABEL_COMMAND`  | Unset   | Command template used as the title target.                                         |
-| `REX_BLOCK`              | Unset   | Selects `rex window rename -- <title>`.                                            |
-| `REX_BIN_DIR`            | Unset   | Directory containing the `rex` binary.                                             |
+`/task-label` opens the Task label settings panel in TUI mode.
+Use the panel to edit the prefix and interval.
+The panel saves values to the config file.
+When a valid environment variable overrides a setting, the panel header lists the override.
 
 ## Configuration file
 
@@ -45,41 +42,38 @@ The agent directory comes from `PI_CODING_AGENT_DIR` or `~/.pi/agent`.
 
 Precedence, highest to lowest:
 
-1. `registerTaskLabel` options
-2. Environment variables
-3. Config file
-4. Defaults
+1. Environment variables
+2. Config file
+3. Defaults
 
 The extension omits default values when saving.
 When the config file is malformed, the extension uses defaults and logs `[task-label] config parse failed:`.
 
-## Command
+## Environment variables
 
-`/task-label` opens the Task label settings panel in TUI mode.
-Use the panel to edit the prefix and interval.
-The panel saves values to the config file unless `persistSettings` is `false`.
-When an environment variable overrides a setting, the panel header lists the override.
+| Variable                 | Default | Effect                                                                                                                           |
+| ------------------------ | ------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| `PI_TASK_LABEL_PREFIX`   | `""`    | Literal text placed before each generated label.                                                                                 |
+| `PI_TASK_LABEL_INTERVAL` | `10`    | Turn interval after turn 0. Valid values are trimmed integers from `1` to `10000`.                                               |
+| `PI_TASK_LABEL_COMMAND`  | Unset   | Command that sets the terminal title, such as `tmux rename-window -- {title}`. Overrides all targets. Empty values fall through. |
+| `REX_BLOCK`              | Unset   | Falls back to `rex window rename -- <title>` after tmux, Zellij, and Screen, before WezTerm.                                     |
+| `REX_BIN_DIR`            | Unset   | Directory containing the `rex` binary. Defaults to `rex` on `PATH`.                                                              |
 
-## Title target
+## Title targets
 
 The extension selects one target in this order:
 
 1. `PI_TASK_LABEL_COMMAND`
-2. `REX_BLOCK`
-3. `context.ui.setTitle`
-4. None, which skips the turn before the model call
+2. `TMUX` runs `tmux rename-window [-t $TMUX_PANE] -- <title>`
+3. `ZELLIJ` or `ZELLIJ_SESSION_NAME` runs `zellij action rename-tab -- <title>`
+4. `STY` runs `screen [-p $WINDOW] -X title <title>`
+5. `REX_BLOCK` runs `rex window rename -- <title>`
+6. `WEZTERM_PANE` runs `wezterm cli set-tab-title --pane-id $WEZTERM_PANE -- <title>`
+7. `context.ui.setTitle`
+8. None, which skips the turn before the model call
 
+The Rex target uses `REX_BIN_DIR` when set.
 `pi.exec` targets use a 10-second timeout.
-
-## Custom command parsing
-
-The extension runs the command directly, not through a shell.
-The extension splits tokens on whitespace.
-Single quotes keep characters literal.
-Double quotes use backslash escapes for `"`, `\`, `$`, backtick, and newline.
-Empty token lists, unterminated quotes, and empty command tokens fail with `invalid PI_TASK_LABEL_COMMAND`.
-The extension replaces `{title}` in arguments only.
-If no argument contains `{title}`, the extension appends the title as the last argument.
 
 ## Title format
 
@@ -88,19 +82,28 @@ The extension applies `prefix + label`.
 The extension sends only the unprefixed label in later prompts.
 
 `normalizeTitle` strips Markdown fences, quotes, emphasis, and leading `title`, `label`, `task`, or `name` prefixes.
-The function keeps the match with the most hyphens on the first matching line.
+The function keeps the match with the most hyphens on the first matching line, preferring the last match on a tie.
+If no line has a hyphenated match, it uses the first line with at least two ASCII alphanumeric words.
 Each word is capped at 20 characters, the label at 4 words, and the final label at 48 characters.
+
+## Custom command parsing
+
+The extension runs the command directly, not through a shell.
+The extension splits tokens on whitespace.
+Single quotes keep characters literal.
+Double quotes use backslash escapes for `"`, `\`, `$`, backtick, and newline.
+`buildTitleCommand` rejects empty templates, unterminated quotes, dangling backslashes, and empty command tokens with `invalid PI_TASK_LABEL_COMMAND`.
+A blank `PI_TASK_LABEL_COMMAND` value is treated as unset and falls through to the next target.
+The extension replaces `{title}` in arguments only.
+If no argument contains `{title}`, the extension appends the title as the last argument.
 
 ## Behavior
 
-- The extension requests a label on turn 0 and every `interval` turns.
-- The extension skips named sessions and subagent sessions.
-- At most one request runs at a time.
-- Model requests time out after 45 seconds.
+- The extension requests a label on the first completed turn and every `interval` turns and skips named or subagent sessions.
+- At most one request runs at a time. Each label update has a 45-second deadline.
 - `session_start` and `session_shutdown` abort active work and clear the remembered label.
-- Empty transcripts skip the model call.
-- For an invalid command template, the extension logs `[task-label] title generation failed:` and skips the turn.
-- Failed or invalid results leave the current title unchanged.
+- Empty transcripts skip the model call. Invalid command templates, failed title updates, and thrown request errors leave the current title unchanged and log `[task-label] title generation failed:`.
+- Aborted, timed-out, or errored model responses leave the current title unchanged and skip the log.
 
 ## Development
 
@@ -113,4 +116,4 @@ npm run check
 
 ## License
 
-MIT License. Copyright 2026 Kasim Kaizer.
+MIT License.

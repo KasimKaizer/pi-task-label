@@ -35,6 +35,8 @@ export interface StreamResponse {
 export interface ExecResultInput {
   code: number;
   stderr?: string;
+  killed?: boolean;
+  truncated?: boolean;
 }
 
 export type CustomFactory = (
@@ -162,8 +164,8 @@ export function createHarness(config: HarnessConfig = {}): Harness {
         stdout: "",
         stderr: result.stderr ?? "",
         code: result.code,
-        killed: false,
-        truncated: false,
+        killed: result.killed ?? false,
+        truncated: result.truncated ?? false,
       });
     },
   };

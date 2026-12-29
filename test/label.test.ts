@@ -253,21 +253,42 @@ describe("clipText", () => {
   it("bounds output and preserves the truncation marker", async () => {
     await fc.assert(
       fc.property(
-        fc.string({ maxLength: 1000 }),
+        fc.string({ maxLength: 1000, unit: "binary" }),
         fc.integer({ min: 0, max: 300 }),
         (text, maxChars) => {
           const result = clipText(text, maxChars);
           expect(result.length).toBeLessThanOrEqual(maxChars + 6);
           if (text.length <= maxChars) {
             expect(result).toBe(text);
-          } else {
-            expect(result).toBe(`${text.slice(0, maxChars)} [...]`);
-            expect(result.endsWith(" [...]")).toBe(true);
+            return;
           }
+          expect(result.endsWith(" [...]")).toBe(true);
+          const body = result.slice(0, -6);
+          expect(body.length).toBeGreaterThanOrEqual(Math.max(0, maxChars - 1));
+          expect(body.length).toBeLessThanOrEqual(maxChars);
+          expect(text.startsWith(body)).toBe(true);
+          if (body.length === 0) {
+            return;
+          }
+          const lastCodeUnit = body.at(-1)?.codePointAt(0);
+          expect(
+            lastCodeUnit === undefined ||
+              lastCodeUnit < 55_296 ||
+              lastCodeUnit > 56_319,
+          ).toBe(true);
         },
       ),
       { numRuns: 2000 },
     );
+  });
+
+  it("does not split surrogate pairs at the clip boundary", () => {
+    expect(clipText("a😀", 2)).toBe("a [...]");
+    expect(clipText("😀x", 1)).toBe(" [...]");
+    expect(clipText("😀", 1)).toBe(" [...]");
+    expect(
+      clipText("a" + String.fromCodePoint(55_296).repeat(2) + "b", 3),
+    ).toBe("a [...]");
   });
 });
 
@@ -383,7 +404,7 @@ describe("buildTranscript", () => {
     fc.integer(),
   );
   const contentArb = fc.oneof(
-    fc.string({ maxLength: 500 }),
+    fc.string({ maxLength: 500, unit: "binary" }),
     fc.array(blockArb, { maxLength: 8 }),
     fc.constantFrom(undefined, null, 5, {}, true),
   );
@@ -402,9 +423,20 @@ describe("buildTranscript", () => {
           MAX_TRANSCRIPT_CHARS + TRANSCRIPT_TRUNCATION_PREFIX.length,
         );
         if (transcript.startsWith(TRANSCRIPT_TRUNCATION_PREFIX)) {
-          expect(transcript.length).toBe(
+          expect(transcript.length).toBeGreaterThanOrEqual(
+            MAX_TRANSCRIPT_CHARS + TRANSCRIPT_TRUNCATION_PREFIX.length - 1,
+          );
+          expect(transcript.length).toBeLessThanOrEqual(
             MAX_TRANSCRIPT_CHARS + TRANSCRIPT_TRUNCATION_PREFIX.length,
           );
+          const firstCodeUnit = transcript
+            .charAt(TRANSCRIPT_TRUNCATION_PREFIX.length)
+            .codePointAt(0);
+          expect(
+            firstCodeUnit === undefined ||
+              firstCodeUnit < 56_320 ||
+              firstCodeUnit > 57_343,
+          ).toBe(true);
         } else {
           expect(transcript.length).toBeLessThanOrEqual(MAX_TRANSCRIPT_CHARS);
         }
@@ -449,8 +481,34 @@ describe("buildTranscript", () => {
       "[Assistant]\n" + "x".repeat(ASSISTANT_TEXT_CHARS) + " [...]",
     );
     expect(transcript).toContain("read(");
-    expect(transcript).toContain("x".repeat(TOOL_ARGS_CHARS));
+    expect(transcript).toContain(
+      'read({"path":"' + "x".repeat(TOOL_ARGS_CHARS - 9) + " [...])",
+    );
     expect(transcript.length).toBeLessThanOrEqual(MAX_TRANSCRIPT_CHARS);
+  });
+
+  it("does not start a truncated transcript with a lone low surrogate", () => {
+    const firstContent = "x".repeat(62) + "😀" + "x".repeat(1500 - 64);
+    const messages = [
+      { role: "user", content: firstContent },
+      ...Array.from({ length: 7 }, () => ({
+        role: "user",
+        content: "x".repeat(1500),
+      })),
+    ];
+    const transcript = buildTranscript(transcriptContext(messages));
+    expect(transcript.startsWith(TRANSCRIPT_TRUNCATION_PREFIX)).toBe(true);
+    const tail = transcript.slice(TRANSCRIPT_TRUNCATION_PREFIX.length);
+    const firstCodeUnit = tail.charAt(0).codePointAt(0);
+    expect(firstCodeUnit).toBeDefined();
+    expect(
+      firstCodeUnit !== undefined &&
+        firstCodeUnit >= 56_320 &&
+        firstCodeUnit <= 57_343,
+    ).toBe(false);
+    expect(transcript.length).toBe(
+      MAX_TRANSCRIPT_CHARS + TRANSCRIPT_TRUNCATION_PREFIX.length - 1,
+    );
   });
 
   it("truncates long conversations from the front while keeping the tail", () => {

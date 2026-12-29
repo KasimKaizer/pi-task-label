@@ -20,6 +20,37 @@ import {
 
 const NON_BREAKING_SPACE = String.fromCodePoint(160);
 
+function expectedMultiplexerArguments(
+  binary: string,
+  title: string,
+  environment: Environment,
+): string[] {
+  switch (binary) {
+    case "tmux": {
+      const pane = environment["TMUX_PANE"]?.trim() ?? "";
+      return pane.length > 0
+        ? ["rename-window", "-t", pane, "--", title]
+        : ["rename-window", "--", title];
+    }
+    case "zellij": {
+      return ["action", "rename-tab", "--", title];
+    }
+    case "wezterm": {
+      const pane = environment["WEZTERM_PANE"]?.trim() ?? "";
+      return ["cli", "set-tab-title", "--pane-id", pane, "--", title];
+    }
+    case "screen": {
+      const window = environment["WINDOW"]?.trim() ?? "";
+      return window.length > 0
+        ? ["-p", window, "-X", "title", title]
+        : ["-X", "title", title];
+    }
+    default: {
+      throw new Error(`unexpected binary ${binary}`);
+    }
+  }
+}
+
 interface ExecInvocation {
   command: string;
   args: string[];
@@ -30,6 +61,7 @@ interface RenamerInput {
   code: number;
   stderr: string;
   killed?: boolean;
+  truncated?: boolean;
   execError?: Error;
   hasUI?: boolean;
 }
@@ -57,7 +89,7 @@ function createRenamers(input: RenamerInput): {
         stderr: input.stderr,
         code: input.code,
         killed: input.killed ?? false,
-        truncated: false,
+        truncated: input.truncated ?? false,
       });
     },
   } as unknown as Pick<ExtensionAPI, "exec">;
@@ -86,7 +118,7 @@ async function captureError(promise: Promise<unknown>): Promise<unknown> {
 }
 
 describe("title target selection", () => {
-  it("prefers commands, then Rex, then the terminal title API", async () => {
+  it("prefers commands, then multiplexers, then Rex, then the terminal title API", async () => {
     const commandArb = fc.oneof(
       fc.constant(undefined),
       fc.constantFrom("", " ", "\t\n", "true"),
@@ -97,21 +129,78 @@ describe("title target selection", () => {
       fc.constantFrom("", " ", "\t\n", "block"),
       fc.string({ maxLength: 20 }),
     );
+    const tmuxArb = fc.oneof(
+      fc.constant(undefined),
+      fc.constantFrom("", " ", "/tmp/tmux-1000/default,1234,0"),
+      fc.string({ maxLength: 20 }),
+    );
+    const zellijArb = fc.oneof(
+      fc.constant(undefined),
+      fc.constantFrom("", " ", "zellij-session"),
+      fc.string({ maxLength: 20 }),
+    );
+    const zellijSessionArb = fc.oneof(
+      fc.constant(undefined),
+      fc.constantFrom("", " ", "session-name"),
+      fc.string({ maxLength: 20 }),
+    );
+    const weztermArb = fc.oneof(
+      fc.constant(undefined),
+      fc.constantFrom("", " ", "wezterm-pane-1"),
+      fc.string({ maxLength: 20 }),
+    );
+    const screenArb = fc.oneof(
+      fc.constant(undefined),
+      fc.constantFrom("", " ", "12345.tty"),
+      fc.string({ maxLength: 20 }),
+    );
     await fc.assert(
       fc.property(
         commandArb,
         rexArb,
+        tmuxArb,
+        zellijArb,
+        zellijSessionArb,
+        weztermArb,
+        screenArb,
         fc.boolean(),
-        (command, rexBlock, hasUI) => {
+        (
+          command,
+          rexBlock,
+          tmux,
+          zellij,
+          zellijSession,
+          wezterm,
+          screen,
+          hasUI,
+        ) => {
           const environment: Environment = {
             ...(command !== undefined && { PI_TASK_LABEL_COMMAND: command }),
             ...(rexBlock !== undefined && { REX_BLOCK: rexBlock }),
+            ...(tmux !== undefined && { TMUX: tmux }),
+            ...(zellij !== undefined && { ZELLIJ: zellij }),
+            ...(zellijSession !== undefined && {
+              ZELLIJ_SESSION_NAME: zellijSession,
+            }),
+            ...(wezterm !== undefined && { WEZTERM_PANE: wezterm }),
+            ...(screen !== undefined && { STY: screen }),
           };
           let expected = "none";
           if (command !== undefined && command.trim().length > 0) {
             expected = "command";
+          } else if (tmux !== undefined && tmux.trim().length > 0) {
+            expected = "tmux";
+          } else if (
+            (zellij !== undefined && zellij.trim().length > 0) ||
+            (zellijSession !== undefined && zellijSession.trim().length > 0)
+          ) {
+            expected = "zellij";
+          } else if (screen !== undefined && screen.trim().length > 0) {
+            expected = "screen";
           } else if (rexBlock !== undefined && rexBlock.trim().length > 0) {
             expected = "rex";
+          } else if (wezterm !== undefined && wezterm.trim().length > 0) {
+            expected = "wezterm";
           } else if (hasUI) {
             expected = "ui";
           }
@@ -348,10 +437,11 @@ describe("applyTitle", () => {
         fc.string({ maxLength: 100 }),
         fc.integer({ min: -5, max: 5 }),
         fc.string({ maxLength: 100 }),
-        async (rexBlock, hasUI, title, code, stderr) => {
+        fc.boolean(),
+        async (rexBlock, hasUI, title, code, stderr, killed) => {
           const environment: Environment =
             rexBlock === undefined ? {} : { REX_BLOCK: rexBlock };
-          const renamers = createRenamers({ code, stderr, hasUI });
+          const renamers = createRenamers({ code, stderr, hasUI, killed });
           const signal = new AbortController().signal;
           const error = await captureError(
             applyTitle(
@@ -366,12 +456,15 @@ describe("applyTitle", () => {
             rexBlock !== undefined && rexBlock.trim().length > 0;
 
           if (isRexTarget) {
-            if (code === 0) {
+            if (code === 0 && !killed) {
               expect(error).toBeUndefined();
             } else {
               expect(error).toBeInstanceOf(Error);
+              const detail =
+                stderr.trim() ||
+                (killed ? "timed out" : `exit code ${String(code)}`);
               expect((error as Error).message).toBe(
-                `rex rename failed: ${stderr.trim() || `exit code ${String(code)}`}`,
+                `rex rename failed: ${detail}`,
               );
             }
             expect(renamers.titles).toEqual([]);
@@ -423,12 +516,18 @@ describe("applyTitle", () => {
           fc.string({ maxLength: 100 }),
           fc.integer({ min: -5, max: 5 }),
           fc.string({ maxLength: 100 }),
-          async (title, code, stderr) => {
+          fc.boolean(),
+          async (title, code, stderr, killed) => {
             const environment = environmentWith({
               PI_TASK_LABEL_COMMAND: testCase.template,
               REX_BLOCK: "block",
             });
-            const renamers = createRenamers({ code, stderr, hasUI: false });
+            const renamers = createRenamers({
+              code,
+              stderr,
+              hasUI: false,
+              killed,
+            });
             const signal = new AbortController().signal;
             const error = await captureError(
               applyTitle(
@@ -448,12 +547,15 @@ describe("applyTitle", () => {
             expect(invocation?.args).toEqual(testCase.expected(title));
             expect(invocation?.options?.timeout).toBe(TITLE_COMMAND_TIMEOUT_MS);
             expect(invocation?.options?.signal).toBe(signal);
-            if (code === 0) {
+            if (code === 0 && !killed) {
               expect(error).toBeUndefined();
             } else {
               expect(error).toBeInstanceOf(Error);
+              const detail =
+                stderr.trim() ||
+                (killed ? "timed out" : `exit code ${String(code)}`);
               expect((error as Error).message).toBe(
-                `title command failed: ${stderr.trim() || `exit code ${String(code)}`}`,
+                `title command failed: ${detail}`,
               );
             }
           },
@@ -589,5 +691,340 @@ describe("applyTitle", () => {
         new AbortController().signal,
       ),
     ).rejects.toThrow("setTitle failed");
+  });
+});
+
+describe("applyTitle built-in multiplexers", () => {
+  it.each([
+    ["tmux", "TMUX", "tmux"],
+    ["zellij", "ZELLIJ", "zellij"],
+    ["zellij session", "ZELLIJ_SESSION_NAME", "zellij"],
+    ["wezterm", "WEZTERM_PANE", "wezterm"],
+    ["screen", "STY", "screen"],
+  ])(
+    "uses %s when its environment marker is set",
+    async (_name, marker, binary) => {
+      const environment: Environment = { [marker]: "present" };
+      const renamers = createRenamers({ code: 0, stderr: "", hasUI: false });
+      const signal = new AbortController().signal;
+
+      await applyTitle(
+        renamers.pi,
+        renamers.context,
+        "fix-login",
+        environment,
+        signal,
+      );
+
+      const expectedArguments = expectedMultiplexerArguments(
+        binary,
+        "fix-login",
+        environment,
+      );
+      expect(renamers.execCalls).toHaveLength(1);
+      expect(renamers.execCalls[0]).toEqual({
+        command: binary,
+        args: expectedArguments,
+        options: { signal, timeout: TITLE_COMMAND_TIMEOUT_MS },
+      });
+      expect(renamers.titles).toEqual([]);
+    },
+  );
+
+  it("targets the tmux pane, WezTerm pane, and screen window after trimming", async () => {
+    for (const { environment, binary, expectedArguments } of [
+      {
+        environment: { TMUX: "tmux", TMUX_PANE: " %4 " },
+        binary: "tmux",
+        expectedArguments: ["rename-window", "-t", "%4", "--", "fix-login"],
+      },
+      {
+        environment: { WEZTERM_PANE: " 7 " },
+        binary: "wezterm",
+        expectedArguments: [
+          "cli",
+          "set-tab-title",
+          "--pane-id",
+          "7",
+          "--",
+          "fix-login",
+        ],
+      },
+      {
+        environment: { STY: "123.pts-0", WINDOW: " 2 " },
+        binary: "screen",
+        expectedArguments: ["-p", "2", "-X", "title", "fix-login"],
+      },
+      {
+        environment: { TMUX: "tmux", TMUX_PANE: " ".repeat(3) },
+        binary: "tmux",
+        expectedArguments: ["rename-window", "--", "fix-login"],
+      },
+      {
+        environment: { STY: "123.pts-0", WINDOW: " ".repeat(2) },
+        binary: "screen",
+        expectedArguments: ["-X", "title", "fix-login"],
+      },
+    ]) {
+      const renamers = createRenamers({ code: 0, stderr: "", hasUI: false });
+      const signal = new AbortController().signal;
+      await applyTitle(
+        renamers.pi,
+        renamers.context,
+        "fix-login",
+        environment,
+        signal,
+      );
+      expect(renamers.execCalls).toEqual([
+        {
+          command: binary,
+          args: expectedArguments,
+          options: { signal, timeout: TITLE_COMMAND_TIMEOUT_MS },
+        },
+      ]);
+    }
+  });
+
+  it("applies marker priority and command override", async () => {
+    const cases: { environment: Environment; binary: string }[] = [
+      {
+        environment: {
+          PI_TASK_LABEL_COMMAND: "setter {title}",
+          TMUX: "tmux",
+          REX_BLOCK: "block",
+        },
+        binary: "setter",
+      },
+      {
+        environment: { TMUX: "tmux", ZELLIJ: "zellij", REX_BLOCK: "block" },
+        binary: "tmux",
+      },
+      {
+        environment: {
+          ZELLIJ_SESSION_NAME: "zellij",
+          STY: "screen",
+          REX_BLOCK: "block",
+        },
+        binary: "zellij",
+      },
+      {
+        environment: { STY: "screen", REX_BLOCK: "block", WEZTERM_PANE: "1" },
+        binary: "screen",
+      },
+      {
+        environment: { REX_BLOCK: "block", WEZTERM_PANE: "1" },
+        binary: "rex",
+      },
+      {
+        environment: { WEZTERM_PANE: "1", REX_BLOCK: " ".repeat(3) },
+        binary: "wezterm",
+      },
+    ];
+    for (const testCase of cases) {
+      const renamers = createRenamers({ code: 0, stderr: "", hasUI: false });
+      const signal = new AbortController().signal;
+      await applyTitle(
+        renamers.pi,
+        renamers.context,
+        "fix-login",
+        testCase.environment,
+        signal,
+      );
+      expect(renamers.execCalls[0]?.command).toBe(testCase.binary);
+    }
+  });
+
+  it("propagates multiplexer execution rejections", async () => {
+    for (const marker of [
+      "TMUX",
+      "ZELLIJ",
+      "ZELLIJ_SESSION_NAME",
+      "WEZTERM_PANE",
+      "STY",
+    ]) {
+      const renamers = createRenamers({
+        code: 0,
+        stderr: "",
+        execError: new Error("spawn failed"),
+      });
+      await expect(
+        applyTitle(
+          renamers.pi,
+          renamers.context,
+          "fix-login",
+          { [marker]: "present" },
+          new AbortController().signal,
+        ),
+      ).rejects.toThrow("spawn failed");
+    }
+  });
+
+  it("reports truncation and aborts distinctly from timeouts", async () => {
+    const timedOut = createRenamers({
+      code: 1,
+      stderr: "",
+      killed: true,
+    });
+    await expect(
+      applyTitle(
+        timedOut.pi,
+        timedOut.context,
+        "fix-login",
+        { TMUX: "tmux" },
+        new AbortController().signal,
+      ),
+    ).rejects.toThrow("tmux rename failed: timed out");
+
+    const truncated = createRenamers({
+      code: 1,
+      stderr: "",
+      killed: true,
+      truncated: true,
+    });
+    await expect(
+      applyTitle(
+        truncated.pi,
+        truncated.context,
+        "fix-login",
+        { TMUX: "tmux" },
+        new AbortController().signal,
+      ),
+    ).rejects.toThrow("tmux rename failed: output truncated");
+
+    const truncatedWithStderr = createRenamers({
+      code: 1,
+      stderr: "partial error",
+      killed: true,
+      truncated: true,
+    });
+    await expect(
+      applyTitle(
+        truncatedWithStderr.pi,
+        truncatedWithStderr.context,
+        "fix-login",
+        { TMUX: "tmux" },
+        new AbortController().signal,
+      ),
+    ).rejects.toThrow("tmux rename failed: output truncated");
+
+    const controller = new AbortController();
+    controller.abort();
+    const aborted = createRenamers({
+      code: 143,
+      stderr: "",
+      killed: true,
+    });
+    await expect(
+      applyTitle(
+        aborted.pi,
+        aborted.context,
+        "fix-login",
+        { TMUX: "tmux" },
+        controller.signal,
+      ),
+    ).rejects.toThrow("tmux rename failed: aborted");
+
+    const exitedAfterAbort = createRenamers({
+      code: 2,
+      stderr: "",
+      killed: false,
+    });
+    await expect(
+      applyTitle(
+        exitedAfterAbort.pi,
+        exitedAfterAbort.context,
+        "fix-login",
+        { TMUX: "tmux" },
+        controller.signal,
+      ),
+    ).rejects.toThrow("tmux rename failed: exit code 2");
+  });
+
+  it("applies multiplexer targets across arbitrary titles and failures", async () => {
+    const targetArb = fc.constantFrom(
+      { environment: { TMUX: "present" }, binary: "tmux" },
+      {
+        environment: { TMUX: "present", TMUX_PANE: " %7 " },
+        binary: "tmux",
+      },
+      {
+        environment: { TMUX: "present", TMUX_PANE: " ".repeat(3) },
+        binary: "tmux",
+      },
+      { environment: { ZELLIJ: "present" }, binary: "zellij" },
+      {
+        environment: { ZELLIJ_SESSION_NAME: "present" },
+        binary: "zellij",
+      },
+      {
+        environment: { WEZTERM_PANE: "present" },
+        binary: "wezterm",
+      },
+      { environment: { STY: "present" }, binary: "screen" },
+      {
+        environment: { STY: "present", WINDOW: " 4 " },
+        binary: "screen",
+      },
+      {
+        environment: { STY: "present", WINDOW: " " },
+        binary: "screen",
+      },
+    );
+    await fc.assert(
+      fc.property(
+        targetArb,
+        fc.string({ maxLength: 40 }),
+        fc.integer({ min: -3, max: 3 }),
+        fc.string({ maxLength: 30 }),
+        fc.boolean(),
+        fc.boolean(),
+        fc.boolean(),
+        async (target, title, code, stderr, killed, truncated, hasUI) => {
+          const renamers = createRenamers({
+            code,
+            stderr,
+            killed,
+            truncated,
+            hasUI,
+          });
+          const signal = new AbortController().signal;
+          const error = await captureError(
+            applyTitle(
+              renamers.pi,
+              renamers.context,
+              title,
+              target.environment,
+              signal,
+            ),
+          );
+          expect(renamers.execCalls).toHaveLength(1);
+          const call = renamers.execCalls[0];
+          expect(call?.command).toBe(target.binary);
+          expect(call?.args).toEqual(
+            expectedMultiplexerArguments(
+              target.binary,
+              title,
+              target.environment,
+            ),
+          );
+          expect(call?.options?.timeout).toBe(TITLE_COMMAND_TIMEOUT_MS);
+          expect(call?.options?.signal).toBe(signal);
+          expect(renamers.titles).toEqual([]);
+          if (code === 0 && !killed && !truncated) {
+            expect(error).toBeUndefined();
+          } else {
+            expect(error).toBeInstanceOf(Error);
+            const detail = truncated
+              ? "output truncated"
+              : stderr.trim() ||
+                (killed ? "timed out" : `exit code ${String(code)}`);
+            expect((error as Error).message).toBe(
+              `${target.binary} rename failed: ${detail}`,
+            );
+          }
+        },
+      ),
+      { numRuns: 500 },
+    );
   });
 });
