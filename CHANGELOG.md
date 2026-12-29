@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.1.3] - 2026-12-30
+
+### Changed
+
+- Clarified the package description and README with "outside the current agent's context window".
+
 ## [0.1.2] - 2026-12-30
 
 ### Changed
