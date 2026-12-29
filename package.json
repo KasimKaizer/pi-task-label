@@ -1,7 +1,7 @@
 {
   "name": "pi-task-label",
-  "version": "0.1.1",
-  "description": "Pi extension that generates a concise task label out-of-band and updates the terminal title.",
+  "version": "0.1.2",
+  "description": "Pi extension that generates a concise task label independently and updates the terminal title.",
   "license": "MIT",
   "author": "Kasim Kaizer",
   "type": "module",

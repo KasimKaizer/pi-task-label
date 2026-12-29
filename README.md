@@ -1,6 +1,6 @@
 # pi-task-label
 
-Pi extension that generates a short task label out of band and updates the terminal title.
+Pi extension that generates a short task label independently and updates the terminal title.
 The extension calls `context.modelRegistry.streamSimple` with a fresh session ID and no continuation.
 The main session gets no extra turns.
 

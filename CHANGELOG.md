@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.1.2] - 2026-12-30
+
+### Changed
+
+- Replaced "out of band" wording with "independently" in the package description, README, and changelog.
+
+# Changelog
+
 ## [0.1.1] - 2026-12-30
 
 ### Added
@@ -22,7 +30,7 @@
 
 ### Added
 
-- Out-of-band task label generation after the first completed turn and every configured interval.
+- Independent task label generation after the first completed turn and every configured interval.
 - Literal `PI_TASK_LABEL_PREFIX` support, always placed before the generated label.
 - `PI_TASK_LABEL_COMMAND` support for any terminal multiplexer or provider.
 - `/task-label` settings panel for prefix and update interval, persisted to `pi-task-label.json`.
