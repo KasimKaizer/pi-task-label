@@ -72,7 +72,12 @@ describe("task-label extension", () => {
       return;
     }
     expect(execution.command).toBe("rex");
-    expect(execution.args).toEqual(["window", "rename", "fix-login-redirect"]);
+    expect(execution.args).toEqual([
+      "window",
+      "rename",
+      "--",
+      "fix-login-redirect",
+    ]);
     expect(harness.signals[0]?.aborted).toBe(false);
   });
 
@@ -158,6 +163,7 @@ describe("task-label extension", () => {
             expect(harness.execCalls[0]?.args).toEqual([
               "window",
               "rename",
+              "--",
               expected,
             ]);
             expect(harness.titles).toEqual([]);
@@ -233,7 +239,8 @@ describe("task-label extension", () => {
         (call) =>
           call.args[0] === "window" &&
           call.args[1] === "rename" &&
-          call.args[2] === "fix-login-redirect",
+          call.args[2] === "--" &&
+          call.args[3] === "fix-login-redirect",
       ),
     ).toBe(true);
   });
@@ -273,6 +280,7 @@ describe("task-label extension", () => {
     expect(harness.execCalls[0]?.args).toEqual([
       "window",
       "rename",
+      "--",
       "first-label",
     ]);
 
@@ -287,6 +295,7 @@ describe("task-label extension", () => {
     expect(harness.execCalls[1]?.args).toEqual([
       "window",
       "rename",
+      "--",
       "second-label",
     ]);
   });
@@ -331,6 +340,7 @@ describe("task-label extension", () => {
     expect(harness.execCalls[0]?.args).toEqual([
       "window",
       "rename",
+      "--",
       "new-label",
     ]);
   });
@@ -365,6 +375,7 @@ describe("task-label extension", () => {
     expect(harness.execCalls[0]?.args).toEqual([
       "window",
       "rename",
+      "--",
       "fresh-label",
     ]);
   });
@@ -419,7 +430,7 @@ describe("task-label extension", () => {
             expect(harness.execCalls).toEqual([]);
           } else {
             expect(harness.execCalls).toHaveLength(1);
-            expect(harness.execCalls[0]?.args[2]).toBe(expected);
+            expect(harness.execCalls[0]?.args[3]).toBe(expected);
           }
         },
       ),
@@ -577,7 +588,7 @@ describe("task-label extension", () => {
       delete config.execError;
       await harness.emitTurnEnd({ outcome: "completed", turnIndex: 10 });
       expect(harness.execCalls).toHaveLength(2);
-      expect(harness.execCalls[1]?.args[2]).toBe("fix-login-redirect");
+      expect(harness.execCalls[1]?.args[3]).toBe("fix-login-redirect");
     } finally {
       consoleError.mockRestore();
     }
@@ -653,5 +664,167 @@ describe("task-label extension", () => {
     }
     expect(harness.streamCalls).toHaveLength(3);
     expect(harness.execCalls).toHaveLength(3);
+  });
+  it("prepends the configured prefix and keeps prompts unprefixed", async () => {
+    const config: HarnessConfig = {
+      environment: { REX_BLOCK: "block", PI_TASK_LABEL_PREFIX: "pi: " },
+      interval: 10,
+      reply: "fix-login-redirect",
+    };
+    const harness = createHarness(config);
+    await harness.emitTurnEnd({ outcome: "completed", turnIndex: 0 });
+    expect(harness.execCalls[0]?.args).toEqual([
+      "window",
+      "rename",
+      "--",
+      "pi: fix-login-redirect",
+    ]);
+
+    await harness.emitTurnEnd({ outcome: "completed", turnIndex: 10 });
+    expect(harness.execCalls[1]?.args).toEqual([
+      "window",
+      "rename",
+      "--",
+      "pi: fix-login-redirect",
+    ]);
+    const secondCall = harness.streamCalls[1];
+    expect(secondCall).toBeDefined();
+    if (secondCall !== undefined) {
+      expect(promptText(secondCall)).toContain(
+        "Current tab label: fix-login-redirect",
+      );
+    }
+  });
+
+  it("places arbitrary prefixes literally before the label", async () => {
+    await fc.assert(
+      fc.property(
+        fc.string({ maxLength: 50 }),
+        fc.boolean(),
+        async (prefix, useRex) => {
+          const environment = useRex
+            ? { REX_BLOCK: "block", PI_TASK_LABEL_PREFIX: prefix }
+            : { PI_TASK_LABEL_PREFIX: prefix };
+          const harness = createHarness({
+            environment,
+            hasUI: true,
+            reply: "fix-login-redirect",
+          });
+          await harness.emitTurnEnd({ outcome: "completed", turnIndex: 0 });
+          const expected = prefix + "fix-login-redirect";
+          if (useRex) {
+            expect(harness.execCalls[0]?.args[3]).toBe(expected);
+            expect(harness.titles).toEqual([]);
+          } else {
+            expect(harness.titles).toEqual([expected]);
+            expect(harness.execCalls).toEqual([]);
+          }
+        },
+      ),
+      { numRuns: 400 },
+    );
+  });
+
+  it("allows the programmatic prefix option to override the environment", async () => {
+    const harness = createHarness({
+      environment: {
+        REX_BLOCK: "block",
+        PI_TASK_LABEL_PREFIX: "ignored:",
+      },
+      prefix: "cfg:",
+      reply: "fix-login-redirect",
+    });
+    await harness.emitTurnEnd({ outcome: "completed", turnIndex: 0 });
+    expect(harness.execCalls[0]?.args).toEqual([
+      "window",
+      "rename",
+      "--",
+      "cfg:fix-login-redirect",
+    ]);
+  });
+
+  it("uses PI_TASK_LABEL_COMMAND without a Rex or UI title target", async () => {
+    const harness = createHarness({
+      environment: {
+        PI_TASK_LABEL_COMMAND: "tmux rename-window -- {title}",
+        PI_TASK_LABEL_PREFIX: "pi:",
+      },
+      hasUI: false,
+      reply: "fix-login-redirect",
+    });
+    await harness.emitTurnEnd({ outcome: "completed", turnIndex: 0 });
+    expect(harness.titles).toEqual([]);
+    expect(harness.execCalls).toHaveLength(1);
+    expect(harness.execCalls[0]?.command).toBe("tmux");
+    expect(harness.execCalls[0]?.args).toEqual([
+      "rename-window",
+      "--",
+      "pi:fix-login-redirect",
+    ]);
+  });
+
+  it("prefers a title command over Rex and appends the title without a placeholder", async () => {
+    const harness = createHarness({
+      environment: {
+        PI_TASK_LABEL_COMMAND: "my-title-setter",
+        REX_BLOCK: "block",
+        REX_BIN_DIR: "/ignored",
+      },
+      reply: "fix-login-redirect",
+    });
+    await harness.emitTurnEnd({ outcome: "completed", turnIndex: 0 });
+    expect(harness.execCalls).toHaveLength(1);
+    expect(harness.execCalls[0]?.command).toBe("my-title-setter");
+    expect(harness.execCalls[0]?.args).toEqual(["fix-login-redirect"]);
+  });
+
+  it("logs and retries title command failures", async () => {
+    const config: HarnessConfig = {
+      environment: { PI_TASK_LABEL_COMMAND: "setter {title}" },
+      execResult: { code: 1, stderr: "command exploded" },
+      interval: 10,
+      hasUI: false,
+    };
+    const harness = createHarness(config);
+    const consoleError = vi
+      .spyOn(console, "error")
+      .mockImplementation(() => undefined);
+    try {
+      await harness.emitTurnEnd({ outcome: "completed", turnIndex: 0 });
+      expect(harness.execCalls).toHaveLength(1);
+      expect(consoleError).toHaveBeenCalled();
+
+      config.execResult = { code: 0 };
+      await harness.emitTurnEnd({ outcome: "completed", turnIndex: 10 });
+      expect(harness.execCalls).toHaveLength(2);
+      expect(harness.execCalls[1]?.args).toEqual(["fix-login-redirect"]);
+    } finally {
+      consoleError.mockRestore();
+    }
+  });
+
+  it("logs malformed title commands and recovers on the next due turn", async () => {
+    const environment = { PI_TASK_LABEL_COMMAND: `setter "unterminated` };
+    const config: HarnessConfig = {
+      environment,
+      interval: 10,
+      hasUI: false,
+    };
+    const harness = createHarness(config);
+    const consoleError = vi
+      .spyOn(console, "error")
+      .mockImplementation(() => undefined);
+    try {
+      await harness.emitTurnEnd({ outcome: "completed", turnIndex: 0 });
+      expect(harness.execCalls).toEqual([]);
+      expect(consoleError).toHaveBeenCalled();
+
+      environment.PI_TASK_LABEL_COMMAND = "setter {title}";
+      await harness.emitTurnEnd({ outcome: "completed", turnIndex: 10 });
+      expect(harness.execCalls).toHaveLength(1);
+      expect(harness.execCalls[0]?.command).toBe("setter");
+    } finally {
+      consoleError.mockRestore();
+    }
   });
 });

@@ -15,6 +15,7 @@ import {
   clipText,
   extractAssistantText,
   extractText,
+  formatTitle,
   normalizeTitle,
   sanitizeTitleWords,
 } from "../src/label";
@@ -324,6 +325,32 @@ describe("extractText", () => {
         expect(extractAssistantText(value)).toBe(extractText(value));
       }),
       { numRuns: 1000 },
+    );
+  });
+});
+
+describe("formatTitle", () => {
+  it("always places the exact prefix before the label", async () => {
+    await fc.assert(
+      fc.property(
+        fc.string({ maxLength: 100 }),
+        fc.string({ maxLength: 100 }),
+        (prefix, label) => {
+          const title = formatTitle(label, prefix);
+          expect(title).toBe(prefix + label);
+          expect(title.startsWith(prefix)).toBe(true);
+          expect(title.endsWith(label)).toBe(true);
+        },
+      ),
+      { numRuns: 2000 },
+    );
+  });
+
+  it("defaults to no prefix", () => {
+    expect(formatTitle("fix-login-redirect")).toBe("fix-login-redirect");
+    expect(formatTitle("fix-login-redirect", "")).toBe("fix-login-redirect");
+    expect(formatTitle("fix-login-redirect", "pi: ")).toBe(
+      "pi: fix-login-redirect",
     );
   });
 });

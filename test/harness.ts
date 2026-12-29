@@ -1,7 +1,9 @@
 import type {
   ExtensionAPI,
   ExtensionContext,
+  Theme,
 } from "@earendil-works/pi-coding-agent";
+import type { Component } from "@earendil-works/pi-tui";
 import { registerTaskLabel, type TaskLabelOptions } from "../src/extension";
 import type { Environment } from "../src/options";
 
@@ -35,10 +37,27 @@ export interface ExecResultInput {
   stderr?: string;
 }
 
+export type CustomFactory = (
+  tui: { requestRender(): void },
+  theme: Theme,
+  keybindings: unknown,
+  done: (result: unknown) => void,
+) => Component;
+
+export interface HarnessCommand {
+  description?: string;
+  handler: (arguments_: string, context: unknown) => unknown;
+}
+
 export interface HarnessConfig {
+  configPath?: string | undefined;
+  persistSettings?: boolean | undefined;
   environment?: Environment | undefined;
   interval?: number | undefined;
+  prefix?: string | undefined;
   titleTimeoutMs?: number | undefined;
+  mode?: "tui" | "rpc" | "json" | "print" | undefined;
+  customUI?: ((factory: CustomFactory) => unknown) | undefined;
   hasUI?: boolean | undefined;
   hasModel?: boolean | undefined;
   hasAuth?: boolean | undefined;
@@ -56,6 +75,11 @@ export interface HarnessConfig {
   setTitleError?: Error | undefined;
 }
 
+export interface Notification {
+  message: string;
+  type: string | undefined;
+}
+
 export interface Harness {
   readonly execCalls: ExecCall[];
   readonly streamCalls: StreamCall[];
@@ -63,8 +87,11 @@ export interface Harness {
   readonly authChecks: unknown[];
   readonly signals: AbortSignal[];
   readonly handlers: Map<string, (event: unknown, context: unknown) => unknown>;
+  readonly commands: Map<string, HarnessCommand>;
+  readonly notifications: Notification[];
   emitTurnEnd(event: { outcome: string; turnIndex: number }): Promise<void>;
   emit(eventName: string): Promise<void>;
+  invokeCommand(name: string, arguments_?: string): Promise<unknown>;
   resolveStream(response?: StreamResponse): void;
   rejectStream(error: Error): void;
   flush(): Promise<void>;
@@ -102,6 +129,8 @@ export function createHarness(config: HarnessConfig = {}): Harness {
     string,
     (event: unknown, context: unknown) => unknown
   >();
+  const commands = new Map<string, HarnessCommand>();
+  const notifications: Notification[] = [];
 
   let pending: PromiseWithResolvers<StreamResponse> | undefined;
 
@@ -116,6 +145,9 @@ export function createHarness(config: HarnessConfig = {}): Harness {
       };
     },
     getSessionName: (): string | undefined => config.sessionName,
+    registerCommand: (name: string, command: HarnessCommand): void => {
+      commands.set(name, command);
+    },
     exec: (
       command: string,
       commandArguments: string[],
@@ -137,6 +169,7 @@ export function createHarness(config: HarnessConfig = {}): Harness {
   };
 
   const context = {
+    mode: config.mode ?? "tui",
     hasUI: config.hasUI ?? true,
     model:
       config.hasModel === false
@@ -200,14 +233,30 @@ export function createHarness(config: HarnessConfig = {}): Harness {
         }
         titles.push(title);
       },
+      notify: (message: string, type?: string): void => {
+        notifications.push({ message, type });
+      },
+      custom: (factory: unknown): Promise<unknown> =>
+        Promise.resolve(
+          config.customUI === undefined
+            ? undefined
+            : config.customUI(factory as CustomFactory),
+        ),
     },
   } as unknown as ExtensionContext;
 
   const options: TaskLabelOptions = {
     env: config.environment ?? { REX_BLOCK: "block" },
+    persistSettings: config.persistSettings ?? config.configPath !== undefined,
   };
+  if (config.configPath !== undefined) {
+    options.configPath = config.configPath;
+  }
   if (config.interval !== undefined) {
     options.interval = config.interval;
+  }
+  if (config.prefix !== undefined) {
+    options.prefix = config.prefix;
   }
   if (config.titleTimeoutMs !== undefined) {
     options.titleTimeoutMs = config.titleTimeoutMs;
@@ -221,6 +270,8 @@ export function createHarness(config: HarnessConfig = {}): Harness {
     authChecks,
     signals,
     handlers,
+    commands,
+    notifications,
     async emitTurnEnd(event: {
       outcome: string;
       turnIndex: number;
@@ -233,6 +284,13 @@ export function createHarness(config: HarnessConfig = {}): Harness {
       const handler = handlers.get(eventName);
       handler?.(undefined, context);
       await flushPromises();
+    },
+    async invokeCommand(name: string, arguments_ = ""): Promise<unknown> {
+      const command = commands.get(name);
+      if (!command) {
+        throw new Error(`missing command: ${name}`);
+      }
+      return await command.handler(arguments_, context);
     },
     resolveStream(response?: StreamResponse): void {
       pending?.resolve(response ?? defaultResponse(config));

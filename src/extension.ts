@@ -9,17 +9,35 @@ import {
   buildTitlePrompt,
   buildTranscript,
   extractAssistantText,
+  formatTitle,
   normalizeTitle,
 } from "./label";
-import { isDueTurn, readTitleInterval, type Environment } from "./options";
-import { applyTitle, canUpdateTitle } from "./rename";
+import {
+  defaultTaskLabelConfigPath,
+  loadTaskLabelConfig,
+  normalizeTaskLabelConfig,
+  resolveTaskLabelSettings,
+  saveTaskLabelConfig,
+  type TaskLabelSettings,
+} from "./config";
+import { isDueTurn, type Environment } from "./options";
+import { registerTaskLabelCommand, type TaskLabelSettingKey } from "./panel";
+import { applyTitle, canUpdateTitle, getTitleCommandError } from "./rename";
 
 export const TITLE_TIMEOUT_MS = 45_000;
 
 export interface TaskLabelOptions {
+  configPath?: string;
   env?: Environment;
   interval?: number;
+  persistSettings?: boolean;
+  prefix?: string;
   titleTimeoutMs?: number;
+}
+
+function hasSessionName(pi: ExtensionAPI): boolean {
+  const name = pi.getSessionName();
+  return name !== undefined && name.length > 0;
 }
 
 async function generateTitle(
@@ -27,6 +45,7 @@ async function generateTitle(
   context: ExtensionContext,
   transcript: string,
   currentTitle: string | undefined,
+  getPrefix: () => string,
   environment: Environment,
   titleTimeoutMs: number,
   controller: AbortController,
@@ -71,11 +90,17 @@ async function generateTitle(
     }
 
     const title = normalizeTitle(extractAssistantText(response.content));
-    if (title === undefined) {
+    if (title === undefined || hasSessionName(pi)) {
       return undefined;
     }
 
-    await applyTitle(pi, context, title, environment, controller.signal);
+    await applyTitle(
+      pi,
+      context,
+      formatTitle(title, getPrefix()),
+      environment,
+      controller.signal,
+    );
     return title;
   } finally {
     clearTimeout(timeout);
@@ -87,8 +112,52 @@ export function registerTaskLabel(
   options: TaskLabelOptions = {},
 ): void {
   const environment = options.env ?? process.env;
-  const interval = options.interval ?? readTitleInterval(environment);
+  const configPath =
+    options.persistSettings === false
+      ? undefined
+      : (options.configPath ?? defaultTaskLabelConfigPath());
+  const loadedConfig = loadTaskLabelConfig(configPath);
+  let fileConfig = normalizeTaskLabelConfig(loadedConfig);
+  let settings = resolveTaskLabelSettings({
+    config: loadedConfig,
+    environment,
+    ...(options.interval !== undefined && { interval: options.interval }),
+    ...(options.prefix !== undefined && { prefix: options.prefix }),
+  });
+  const environmentOverrides: TaskLabelSettingKey[] = [];
+  if (environment["PI_TASK_LABEL_PREFIX"] !== undefined) {
+    environmentOverrides.push("prefix");
+  }
+  if (environment["PI_TASK_LABEL_INTERVAL"] !== undefined) {
+    environmentOverrides.push("interval");
+  }
   const titleTimeoutMs = options.titleTimeoutMs ?? TITLE_TIMEOUT_MS;
+
+  const saveSettings = (
+    next: TaskLabelSettings,
+    setting: TaskLabelSettingKey,
+  ): void => {
+    const nextFileConfig =
+      setting === "prefix"
+        ? { ...fileConfig, prefix: next.prefix }
+        : { ...fileConfig, interval: next.interval };
+    const normalized = normalizeTaskLabelConfig(nextFileConfig);
+    if (configPath !== undefined) {
+      saveTaskLabelConfig(configPath, normalized);
+    }
+    fileConfig = normalized;
+    settings =
+      setting === "prefix"
+        ? { ...settings, prefix: next.prefix }
+        : { ...settings, interval: next.interval };
+  };
+
+  registerTaskLabelCommand(pi, {
+    configPath,
+    environmentOverrides,
+    getSettings: () => settings,
+    saveSettings,
+  });
 
   let lastTitle: string | undefined;
   let activeRequest: AbortController | undefined;
@@ -107,14 +176,19 @@ export function registerTaskLabel(
 
   pi.on("turn_end", (event, context) => {
     // pi-subagents names child sessions before binding extensions, so a named
-    // session is a subagent or a user-named main session: leave its tab alone.
+    // session is a subagent or a user-named main session: skip its tab.
     if (
       activeRequest ||
       event.outcome !== "completed" ||
-      !isDueTurn(event.turnIndex, interval) ||
+      !isDueTurn(event.turnIndex, settings.interval) ||
       !canUpdateTitle(context, environment) ||
-      pi.getSessionName()
+      hasSessionName(pi)
     ) {
+      return;
+    }
+    const commandError = getTitleCommandError(environment);
+    if (commandError !== undefined) {
+      console.error("[task-label] title generation failed:", commandError);
       return;
     }
 
@@ -136,6 +210,7 @@ export function registerTaskLabel(
       context,
       transcript,
       lastTitle,
+      () => settings.prefix,
       environment,
       titleTimeoutMs,
       controller,
